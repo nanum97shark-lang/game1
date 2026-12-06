@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>미니게임 모음</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b1026; color:#fff; font-family:'맑은 고딕',sans-serif;
+         display:flex; justify-content:center; min-height:100vh; }
+  #app { width:100%; max-width:420px; padding:16px; }
+  h1 { text-align:center; font-size:26px; margin:12px 0 18px; }
+  .card-btn { display:flex; align-items:center; gap:14px; width:100%; margin-bottom:12px;
+              padding:16px; border:0; border-radius:14px; background:#1a2350; color:#fff;
+              text-align:left; cursor:pointer; font:inherit; }
+  .card-btn:hover { background:#25306a; }
+  .card-btn .ico { font-size:36px; }
+  .card-btn b { font-size:18px; display:block; }
+  .card-btn small { color:#aab; }
+  .card-btn .best { margin-left:auto; font-size:13px; color:#f5b942; white-space:nowrap; }
+  .top { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .top button, .again { border:0; border-radius:8px; padding:8px 14px; background:#25306a;
+                        color:#fff; font:inherit; cursor:pointer; }
+  .hud { display:flex; justify-content:space-between; font-weight:bold; margin-bottom:10px; }
+  .help { color:#aab; font-size:13px; text-align:center; margin:0 0 10px; }
+  canvas { display:block; width:100%; background:linear-gradient(#141b3d,#0b1026);
+           border-radius:12px; touch-action:none; }
+  .grid { display:grid; gap:8px; }
+  .mem { grid-template-columns:repeat(4,1fr); }
+  .mem div { aspect-ratio:1; border-radius:10px; display:flex; align-items:center;
+             justify-content:center; font-size:32px; cursor:pointer; background:#25306a;
+             user-select:none; transition:background .15s; }
+  .mem div.open { background:#f5f1e6; }
+  .mem div.done { background:#7bd389; }
+  .mole { grid-template-columns:repeat(3,1fr); }
+  .mole div { aspect-ratio:1; border-radius:50%; background:#3b2a1a; box-shadow:inset 0 8px 0 #24180d;
+              display:flex; align-items:center; justify-content:center; font-size:44px;
+              cursor:pointer; user-select:none; }
+  .result { text-align:center; margin-top:16px; font-size:18px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const app = document.getElementById('app');
+let stopCurrent = null;
+
+// ---- 최고 기록 ----
+const bestMem = {};  // 저장소를 못 쓰는 환경에서도 이번 실행 동안은 기록 유지
+function getBest(k) {
+  if (k in bestMem) return bestMem[k];
+  try { return JSON.parse(localStorage.getItem('mg_' + k)); } catch { return null; }
+}
+function setBest(k, v) { bestMem[k] = v; try { localStorage.setItem('mg_' + k, JSON.stringify(v)); } catch {} }
+
+const GAMES = [
+  { id:'star', ico:'⭐', name:'별 받기', desc:'바구니로 별을 받고 폭탄은 피하기',
+    best: () => getBest('star') != null ? '최고 ' + getBest('star') + '점' : '', start: startStar },
+  { id:'mem', ico:'🃏', name:'카드 짝 맞추기', desc:'같은 그림 카드 두 장 찾기',
+    best: () => getBest('mem') != null ? '최소 ' + getBest('mem') + '회' : '', start: startMemory },
+  { id:'mole', ico:'🐹', name:'두더지 잡기', desc:'30초 동안 두더지를 최대한 많이',
+    best: () => getBest('mole') != null ? '최고 ' + getBest('mole') + '마리' : '', start: startMole },
+];
+
+function showMenu() {
+  if (stopCurrent) { stopCurrent(); stopCurrent = null; }
+  app.innerHTML = '<h1>🎮 미니게임 모음</h1>';
+  for (const g of GAMES) {
+    const b = document.createElement('button');
+    b.className = 'card-btn';
+    b.innerHTML = `<span class="ico">${g.ico}</span><span><b>${g.name}</b><small>${g.desc}</small></span>
+                   <span class="best">${g.best()}</span>`;
+    b.onclick = () => openGame(g);
+    app.appendChild(b);
+  }
+}
+
+function openGame(g) {
+  app.innerHTML = `<div class="top"><button id="back">← 메뉴</button><b>${g.ico} ${g.name}</b><span style="width:70px"></span></div>
+                   <div id="stage"></div>`;
+  document.getElementById('back').onclick = showMenu;
+  stopCurrent = g.start(document.getElementById('stage'));
+}
+
+// ================= 1. 별 받기 =================
+function startStar(stage) {
+  stage.innerHTML = '<p class="help">← → 키나 마우스·터치로 바구니 이동. 💣은 피하세요!</p><canvas width="400" height="560"></canvas>';
+  const cv = stage.querySelector('canvas'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  let basket, items, score, lives, over, spawnT, speed, keys = {}, raf;
+
+  function reset() {
+    basket = { x: W/2, w: 80 }; items = []; score = 0; lives = 3;
+    over = false; spawnT = 0; speed = 2;
+  }
+  reset();
+
+  const onDown = e => {
+    keys[e.key] = true;
+    if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+    if (over && (e.key === ' ' || e.key === 'Enter')) reset();
+  };
+  const onUp = e => keys[e.key] = false;
+  addEventListener('keydown', onDown);
+  addEventListener('keyup', onUp);
+  const moveTo = x => { const r = cv.getBoundingClientRect(); basket.x = (x - r.left) * (W / r.width); };
+  cv.addEventListener('mousemove', e => moveTo(e.clientX));
+  cv.addEventListener('touchmove', e => { e.preventDefault(); moveTo(e.touches[0].clientX); }, { passive:false });
+  cv.addEventListener('click', () => { if (over) reset(); });
+
+  function update() {
+    if (over) return;
+    if (keys['ArrowLeft']) basket.x -= 7;
+    if (keys['ArrowRight']) basket.x += 7;
+    basket.x = Math.max(basket.w/2, Math.min(W - basket.w/2, basket.x));
+    if (--spawnT <= 0) {
+      items.push({ x: 20 + Math.random()*(W-40), y: -20, bomb: Math.random() < 0.2, v: speed + Math.random()*1.5 });
+      spawnT = Math.max(18, 50 - score);
+    }
+    for (const it of items) it.y += it.v;
+    items = items.filter(it => {
+      if (it.y > H-50 && it.y < H-20 && Math.abs(it.x - basket.x) < basket.w/2 + 10) {
+        if (it.bomb) lives--; else { score++; speed += 0.05; }
+        return false;
+      }
+      if (it.y > H + 20) { if (!it.bomb) lives--; return false; }
+      return true;
+    });
+    if (lives <= 0) {
+      over = true;
+      if (score > (getBest('star') ?? -1)) setBest('star', score);
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = '28px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const it of items) ctx.fillText(it.bomb ? '💣' : '⭐', it.x, it.y);
+    ctx.fillStyle = '#f5b942'; ctx.fillRect(basket.x - basket.w/2, H-35, basket.w, 18);
+    ctx.fillStyle = '#c98a1d'; ctx.fillRect(basket.x - basket.w/2, H-35, basket.w, 4);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'left'; ctx.fillText('점수 ' + score, 12, 20);
+    ctx.textAlign = 'right'; ctx.fillText('❤️'.repeat(Math.max(0, lives)), W-12, 20);
+    if (over) {
+      ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+      ctx.font = 'bold 36px sans-serif'; ctx.fillText('게임 오버', W/2, H/2 - 30);
+      ctx.font = '18px sans-serif';
+      ctx.fillText('점수 ' + score + '  ·  최고 ' + (getBest('star') ?? score), W/2, H/2 + 10);
+      ctx.fillText('클릭 또는 스페이스로 다시', W/2, H/2 + 40);
+    }
+  }
+
+  (function loop() { update(); draw(); raf = requestAnimationFrame(loop); })();
+
+  return () => {
+    cancelAnimationFrame(raf);
+    removeEventListener('keydown', onDown);
+    removeEventListener('keyup', onUp);
+  };
+}
+
+// ================= 2. 카드 짝 맞추기 =================
+function startMemory(stage) {
+  let timer, flipBack;
+  function play() {
+    clearInterval(timer); clearTimeout(flipBack);
+    const emojis = ['🍎','🍌','🍇','🍓','🍒','🍑','🍍','🥝'];
+    const deck = [...emojis, ...emojis].sort(() => Math.random() - 0.5);
+    let first = null, lock = false, tries = 0, matched = 0, sec = 0;
+
+    stage.innerHTML = `<div class="hud"><span id="tries">시도 0회</span><span id="time">0초</span></div>
+                       <div class="grid mem"></div><div class="result"></div>`;
+    const grid = stage.querySelector('.mem');
+    const triesEl = stage.querySelector('#tries'), timeEl = stage.querySelector('#time');
+    timer = setInterval(() => { sec++; timeEl.textContent = sec + '초'; }, 1000);
+
+    deck.forEach(em => {
+      const c = document.createElement('div');
+      c.dataset.em = em;
+      c.onclick = () => {
+        if (lock || c.classList.contains('open') || c.classList.contains('done')) return;
+        c.classList.add('open'); c.textContent = em;
+        if (!first) { first = c; return; }
+        tries++; triesEl.textContent = '시도 ' + tries + '회';
+        if (first.dataset.em === em) {
+          first.classList.replace('open', 'done'); c.classList.replace('open', 'done');
+          first = null; matched++;
+          if (matched === emojis.length) {
+            clearInterval(timer);
+            const best = getBest('mem');
+            if (best == null || tries < best) setBest('mem', tries);
+            stage.querySelector('.result').innerHTML =
+              `🎉 완료! ${tries}회 · ${sec}초 (최소 ${getBest('mem')}회)<br><br><button class="again">다시 하기</button>`;
+            stage.querySelector('.again').onclick = play;
+          }
+        } else {
+          lock = true;
+          const a = first; first = null;
+          flipBack = setTimeout(() => {
+            a.classList.remove('open'); a.textContent = '';
+            c.classList.remove('open'); c.textContent = '';
+            lock = false;
+          }, 700);
+        }
+      };
+      grid.appendChild(c);
+    });
+  }
+  play();
+  return () => { clearInterval(timer); clearTimeout(flipBack); };
+}
+
+// ================= 3. 두더지 잡기 =================
+function startMole(stage) {
+  let tick, popT;
+  function play() {
+    clearInterval(tick); clearTimeout(popT);
+    let score = 0, left = 30, cur = -1, running = true;
+    stage.innerHTML = `<div class="hud"><span id="sc">0마리</span><span id="tl">30초</span></div>
+                       <div class="grid mole"></div><div class="result"></div>`;
+    const grid = stage.querySelector('.mole');
+    const scEl = stage.querySelector('#sc'), tlEl = stage.querySelector('#tl');
+    const holes = [];
+    for (let i = 0; i < 9; i++) {
+      const h = document.createElement('div');
+      h.onclick = () => {
+        if (!running || i !== cur) return;
+        score++; scEl.textContent = score + '마리';
+        h.textContent = '💥'; cur = -1;
+        clearTimeout(popT); popT = setTimeout(pop, 250);
+      };
+      grid.appendChild(h); holes.push(h);
+    }
+    function pop() {
+      holes.forEach(h => h.textContent = '');
+      if (!running) return;
+      let n; do { n = Math.floor(Math.random() * 9); } while (n === cur);
+      cur = n; holes[n].textContent = '🐹';
+      popT = setTimeout(pop, 600 + Math.random() * 400);
+    }
+    pop();
+    tick = setInterval(() => {
+      left--; tlEl.textContent = left + '초';
+      if (left <= 0) {
+        running = false; clearInterval(tick); clearTimeout(popT);
+        holes.forEach(h => h.textContent = ''); cur = -1;
+        if (score > (getBest('mole') ?? -1)) setBest('mole', score);
+        stage.querySelector('.result').innerHTML =
+          `⏰ 끝! ${score}마리 (최고 ${getBest('mole')}마리)<br><br><button class="again">다시 하기</button>`;
+        stage.querySelector('.again').onclick = play;
+      }
+    }, 1000);
+  }
+  play();
+  return () => { clearInterval(tick); clearTimeout(popT); };
+}
+
+showMenu();
+</script>
+</body>
+</html>
